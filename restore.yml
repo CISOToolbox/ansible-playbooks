@@ -143,6 +143,30 @@
       loop: "{{ _mods }}"
       changed_when: true
 
+    # A point in time before a database password change comes back with the
+    # previous password, which the apps no longer have. The script (shipped in
+    # the release, run against the deployment directory that holds the .env)
+    # waits for each database to finish replaying its WAL, then sets the
+    # password the module is given through its local socket — no old password
+    # needed. It takes no backup: a full one would expire the backups this
+    # restore just used. Releases that predate the script have nothing to
+    # realign (a single DB_PASSWORD, never rotated by it): the step is skipped.
+    - name: Look for the password realignment script in the release
+      ansible.builtin.stat:
+        path: "{{ ciso_deploy_dir }}/suite/tools/rotate-db-passwords.sh"
+      register: _realign_script
+
+    - name: Realign the restored databases to the current passwords
+      ansible.builtin.command:
+        cmd: >-
+          bash {{ ciso_deploy_dir }}/suite/tools/rotate-db-passwords.sh
+          --project-dir {{ ciso_deploy_dir }} --after-restore {{ _mods | join(' ') }}
+        chdir: "{{ ciso_deploy_dir }}"
+      register: _realign
+      when: _realign_script.stat.exists
+      changed_when: "'password set' in _realign.stdout"
+      failed_when: _realign.rc != 0
+
     - name: Wait for the services to become healthy
       ansible.builtin.shell:
         cmd: >-

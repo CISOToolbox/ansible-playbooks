@@ -30,8 +30,9 @@
     msg: >-
       No full backup for: {{ _no_full | join(', ') }}.
       The recovery window is NOT open for these modules.
-      Force one with:  docker compose exec backup-agent pgbackrest
-      --stanza=<module> --type=full backup
+      Force one with:  docker compose exec backup-agent sh -c
+      'PGBACKREST_CONFIG=$PGBACKREST_REPO1_PATH/agent/pgbackrest.conf
+      pgbackrest --stanza=<module> --type=full backup'
   when: _no_full | length > 0
 
 - name: Full backups present everywhere
