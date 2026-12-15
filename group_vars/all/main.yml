@@ -78,6 +78,15 @@ ciso_firewall_ports:
 # drive the playbook's checks; the real scheduling lives in the container.
 ciso_backup_expect_stanzas: "{{ ciso_modules + ['pilot'] }}"
 
+# Safety dumps taken by upgrade.yml before an update (one set per update, every
+# database in the clear, 0700 root). Only the last complete sets are kept, and
+# the update is refused when the partition has less than 1.5 × the last set
+# plus the margin. Point the directory at a larger partition if the deployment
+# directory sits on a small one: a directory of its own, root-owned.
+# ciso_upgrade_dumps_dir: "/srv/ciso-dumps"      # default: <ciso_deploy_dir>/dumps
+ciso_upgrade_dumps_keep: 2
+ciso_upgrade_dumps_margin_mb: 100
+
 # Contents of the .env, NON-secret part. The secret part lives in vault_env
 # (group_vars/all/vault.yml) and wins on a shared key.
 # Taking over an existing deployment: bash extract-env.sh /path/to/.env

@@ -15,6 +15,33 @@ your own inventory, and the two move on their own schedules.
 Pin a tag rather than tracking `main`. `main` is where a fix lands ten minutes
 after it is found, sometimes before it has been run anywhere but here.
 
+## Unreleased
+
+### Changed
+
+- **`upgrade.yml` now removes old safety dumps.** It keeps the last
+  `ciso_upgrade_dumps_keep` complete sets (2 by default) and drops partial
+  ones. Before, every update added a set of dumps and none was removed, until
+  the partition was full and the next update stopped half-way. **Copy any
+  older set you want to keep elsewhere before your next update**: from then
+  on, only the last two complete sets stay.
+- A set of dumps is now named by the run's timestamp
+  (`<database>-YYYYMMDDTHHMMSS.sql.gz`), no longer by its date: a second
+  update the same day no longer overwrites the dumps taken before the first.
+  Sets named by date, from earlier updates, are still recognised.
+
+### Added
+
+- `upgrade.yml` refuses to start when the partition has less room than 1.5 ×
+  the last complete set plus `ciso_upgrade_dumps_margin_mb` (100 MB).
+- `ciso_upgrade_dumps_dir` puts the dumps elsewhere than
+  `<deployment>/dumps` — a directory of its own.
+- Each dump is written to a `.part` file, checked with `gzip -t`, then
+  renamed: a full disk no longer leaves a truncated dump under its final
+  name. A complete set is marked `set-<timestamp>.ok`.
+- The tool managing the dumps is installed root-only, as
+  `/usr/local/sbin/ciso-upgrade-dumps`.
+
 ## 1.0.0
 
 First tagged release. The template has deployed a production suite, moved it
