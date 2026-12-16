@@ -210,15 +210,37 @@ ansible-playbook upgrade.yml --limit <host>
 What the playbook does, in order:
 
 1. shows the currently deployed version and the target;
-2. **dumps every database** into `<deployment>/dumps/`, as `0700 root`;
-3. **refuses to continue** if a dump is empty or missing — an empty dump
-   signals an unreachable database, and without a backup a failed migration
-   is irreversible;
-4. deploys the new release (everything `site.yml` does);
-5. re-reads the logs to trace the **Alembic migrations** applied at startup;
-6. counts the `traceback` / `critical` / `refusing to start` lines that
+2. **keeps only the last complete sets of dumps** (`ciso_upgrade_dumps_keep`,
+   2 by default) and removes the partial set a failed update left. When no
+   set is complete, it removes none: the way back stays until a new one
+   exists. A set from before this version counts as complete when every dump
+   in it is readable and it holds every database the older sets had (a module
+   added since does not make them partial);
+3. **refuses to continue if the partition is too small** for a new set:
+   1.5 × the last complete set plus `ciso_upgrade_dumps_margin_mb` (100 MB).
+   With no complete set yet, the margin alone is checked: raise it for a
+   first update if the databases are large;
+4. **dumps every database** into `ciso_upgrade_dumps_dir`
+   (`<deployment>/dumps/` by default), as `0700 root`, one set per run named
+   by its timestamp (a second run the same day does not overwrite the
+   first). Each dump is written to a `.part` file, checked, then renamed, so
+   a full disk never leaves a truncated dump under its final name;
+5. **refuses to continue** if a dump is unreadable, empty or missing — an
+   empty dump signals an unreachable database, and without a backup a failed
+   migration is irreversible — then marks the set complete
+   (`set-<timestamp>.ok`) and drops the sets beyond the ones kept;
+6. deploys the new release (everything `site.yml` does);
+7. re-reads the logs to trace the **Alembic migrations** applied at startup;
+8. counts the `traceback` / `critical` / `refusing to start` lines that
    appeared since the update and alerts if there are any;
-7. checks the backups.
+9. checks the backups.
+
+Each set holds every database in the clear. If the deployment directory sits
+on a small partition, point `ciso_upgrade_dumps_dir` at a larger one — a
+directory of its own, root-owned: the playbook only ever touches the suite's
+`<database>-<set>.sql.gz` files there, but sets it to `0700 root` and refuses
+a symbolic link in its place. The tool that manages the sets is installed as
+`/usr/local/sbin/ciso-upgrade-dumps`.
 
 ## 3. Verify
 
@@ -233,7 +255,7 @@ migrations are irreversible. Putting the old `ciso_suite_version` back would
 run old code against an advanced schema.
 
 Rolling back therefore means restoring: redeploy the previous version, then
-reload the dumps from step 2. That is the reason for the guard that refuses
+reload the dumps from step 4. That is the reason for the guard that refuses
 to start without them.
 
 Before an upgrade that worries you, check whether migrations are even

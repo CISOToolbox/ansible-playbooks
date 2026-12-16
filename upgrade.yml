@@ -13,6 +13,19 @@
   # Fact gathering is REQUIRED: ansible_date_time timestamps the dumps.
   # Without it, the very first useful task fails on an undefined variable.
   gather_facts: true
+  vars:
+    # Safety dumps (BUG-178): where, how many sets kept, and the margin the
+    # partition must have on top of 1.5 × the last set before an update.
+    _dumps_dir: "{{ ciso_upgrade_dumps_dir | default(ciso_deploy_dir ~ '/dumps') }}"
+    _dumps_keep: "{{ ciso_upgrade_dumps_keep | default(2) }}"
+    _dumps_margin_mb: "{{ ciso_upgrade_dumps_margin_mb | default(100) }}"
+    # One set per run, not per day: a second run the same day must not
+    # overwrite the dumps taken before the first one.
+    _dumps_set: "{{ ansible_date_time.iso8601_basic_short }}"
+    # Root-only, outside the deployment directory the deployment user owns:
+    # the playbook runs it as root.
+    _dumps_tool: /usr/local/sbin/ciso-upgrade-dumps
+    _dumps_dbs: "{{ ciso_backup_expect_stanzas | map('quote') | join(' ') }}"
 
   pre_tasks:
     - name: Currently deployed version
@@ -26,23 +39,48 @@
       ansible.builtin.debug:
         msg: "{{ _current.stdout | default('inconnue', true) }} → {{ ciso_suite_version }}"
 
-    # 0700 root: a dump contains every database in the clear.
-    - name: Dumps directory
-      ansible.builtin.file:
-        path: "{{ ciso_deploy_dir }}/dumps"
-        state: directory
+    - name: Dumps tool
+      ansible.builtin.copy:
+        src: files/upgrade_dumps.sh
+        dest: "{{ _dumps_tool }}"
         owner: root
         group: root
         mode: "0700"
 
+    # 0700 root: a dump contains every database in the clear. A symbolic
+    # link in its place is refused.
+    - name: Dumps directory
+      ansible.builtin.command:
+        cmd: "{{ _dumps_tool }} prepare {{ _dumps_dir | quote }}"
+      changed_when: false
+
+    # Every update used to add a set and none went: the partition filled up
+    # and the next update stopped half-way. Keep the last complete sets only,
+    # and drop the partial ones a failed update left. With no complete set,
+    # nothing is removed before the new one exists.
+    - name: Previous dumps — keep the last complete sets
+      ansible.builtin.command:
+        cmd: "{{ _dumps_tool }} prune {{ _dumps_dir | quote }} {{ _dumps_keep | quote }} {{ _dumps_dbs }}"
+      register: _pruned
+      changed_when: "'removed' in _pruned.stdout"
+
+    - name: Room for the new dumps
+      ansible.builtin.command:
+        cmd: "{{ _dumps_tool }} check {{ _dumps_dir | quote }} {{ _dumps_margin_mb | quote }} {{ _dumps_dbs }}"
+      changed_when: false
+
     # An Alembic migration does not replay backwards. Without a dump, a
-    # failure mid-update leaves no way back.
+    # failure mid-update leaves no way back. Each dump is written to a .part
+    # file, checked, then renamed: a full disk leaves no truncated dump under
+    # a final name.
     - name: Safety dump of every database
       ansible.builtin.shell:
         cmd: >-
-          set -o pipefail;
-          docker compose exec -T {{ item }}-db pg_dump -U {{ item }} {{ item }}
-          | gzip > {{ ciso_deploy_dir }}/dumps/{{ item }}-{{ ansible_date_time.date }}.sql.gz
+          set -o pipefail; umask 077;
+          f={{ (_dumps_dir ~ '/' ~ item ~ '-' ~ _dumps_set ~ '.sql.gz') | quote }};
+          if docker compose exec -T {{ (item ~ '-db') | quote }} pg_dump -U {{ item | quote }} {{ item | quote }}
+          | gzip > "$f.part" && gzip -t "$f.part"; then mv -f "$f.part" "$f";
+          else rm -f "$f.part"; exit 1; fi
         chdir: "{{ ciso_deploy_dir }}"
         executable: /bin/bash
       loop: "{{ ciso_backup_expect_stanzas }}"
@@ -50,21 +88,20 @@
       failed_when: _dumps.rc != 0
       changed_when: true
 
-    - name: Dumps produced
-      ansible.builtin.find:
-        paths: "{{ ciso_deploy_dir }}/dumps"
-        patterns: "*-{{ ansible_date_time.date }}.sql.gz"
-        size: 1k          # an empty dump signals an unreachable database
-      register: _dump_files
+    # Checks every dump of the set (readable, at least 1 KB — an empty dump
+    # signals an unreachable database) and marks the set complete. Without a
+    # backup, a failed migration would be irreversible: the update stops here
+    # if one is missing.
+    - name: Check and mark this run's dumps
+      ansible.builtin.command:
+        cmd: "{{ _dumps_tool }} mark {{ _dumps_dir | quote }} {{ _dumps_set | quote }} {{ _dumps_dbs }}"
+      changed_when: true
 
-    - name: Refuse the update if a dump is empty or missing
-      ansible.builtin.assert:
-        that: _dump_files.files | length == ciso_backup_expect_stanzas | length
-        fail_msg: >-
-          {{ _dump_files.files | length }} usable dump(s) for
-          {{ ciso_backup_expect_stanzas | length }} expected database(s).
-          Update aborted — without a backup, a failed migration would be
-          irreversible.
+    - name: Older dumps — keep the last complete sets, this run's included
+      ansible.builtin.command:
+        cmd: "{{ _dumps_tool }} prune {{ _dumps_dir | quote }} {{ _dumps_keep | quote }} {{ _dumps_dbs }}"
+      register: _pruned_after
+      changed_when: "'removed' in _pruned_after.stdout"
 
   roles:
     - { role: ciso_stack, tags: [stack] }
